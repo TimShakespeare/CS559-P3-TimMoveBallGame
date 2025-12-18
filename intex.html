@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CS559 P3 - SmallBallGame</title>
+    <style>
+        body { margin: 0; overflow: hidden; display: flex; flex-direction: column; height: 100vh; font-family: sans-serif; }
+        #group-id { position: absolute; top: 10px; left: 10px; color: white; background-color: rgba(0, 0, 0, 0.5); padding: 5px 10px; border-radius: 5px; z-index: 100; }
+        #controls { position: absolute; bottom: 20px; width: 100%; display: flex; justify-content: center; gap: 10px; z-index: 100; }
+        .control-button { width: 60px; height: 60px; background-color: rgba(0, 0, 0, 0.7); color: white; font-size: 24px; border: none; border-radius: 50%; display: flex; align-items: center; justify-content: center; user-select: none; }
+        #mode-toggle { position: absolute; top: 10px; right: 10px; z-index: 100; padding: 8px 15px; background-color: #007bff; color: white; border: none; border-radius: 5px; cursor: pointer; }
+        canvas { display: block; flex-grow: 1; }
+    </style>
+</head>
+<body>
+    <div id="group-id">Group ID: 0724</div>
+    <button id="mode-toggle">Switch to Full Mode</button>
+    <canvas id="gameCanvas"></canvas>
+    <div id="controls">
+        <button class="control-button" id="up">↑</button>
+        <button class="control-button" id="left">←</button>
+        <button class="control-button" id="down">↓</button>
+        <button class="control-button" id="right">→</button>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'https://unpkg.com/three/build/three.module.js';
+
+        let scene, camera, renderer, player, ground;
+        let obstacles = [];
+        let isPrototypeMode = true;
+        let lastObstacleSpawnTime = 0;
+        const obstacleSpawnInterval = 1000;
+        let animationFrameId;
+
+        const playerSpeed = 0.15;
+        let moveForward = false, moveBackward = false, moveLeft = false, moveRight = false;
+
+        // --- Texture Loading ---
+        const loader = new THREE.TextureLoader();
+       
+        const grassTex = loader.load('assests/grass.jpg');
+        const rockTex = loader.load('assests/rock.jpg');
+        const skyTex = loader.load('assests/sky.jpg');
+
+        grassTex.wrapS = grassTex.wrapT = THREE.RepeatWrapping;
+        grassTex.repeat.set(4, 4);
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87ceeb);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 10, 12);
+            camera.lookAt(0, 0, 0);
+
+            renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('gameCanvas'), antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+
+            // Lights
+            const ambient = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambient);
+
+            const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+            sun.position.set(5, 15, 5);
+            sun.castShadow = true;
+            scene.add(sun);
+
+            // Ground
+            const groundGeo = new THREE.PlaneGeometry(30, 30);
+            const groundMat = new THREE.MeshLambertMaterial({ color: 0x228b22 });
+            ground = new THREE.Mesh(groundGeo, groundMat);
+            ground.rotation.x = -Math.PI / 2;
+            ground.receiveShadow = true;
+            scene.add(ground);
+
+            createPlayer();
+            
+            // Events
+            window.addEventListener('resize', onWindowResize);
+            document.addEventListener('keydown', onKeyDown);
+            document.addEventListener('keyup', onKeyUp);
+            document.getElementById('mode-toggle').addEventListener('click', toggleMode);
+            setupMobileControls();
+
+            animate(0);
+        }
+
+        function createPlayer() {
+            const geo = new THREE.SphereGeometry(0.5, 32, 32);
+            const mat = new THREE.MeshLambertMaterial({ color: 0xff0000 });
+            player = new THREE.Mesh(geo, mat);
+            player.position.y = 0.5;
+            player.castShadow = true;
+            scene.add(player);
+        }
+
+        function spawnObstacle() {
+            const geo = new THREE.BoxGeometry(1.2, 1.2, 1.2);
+            const mat = isPrototypeMode ? 
+                new THREE.MeshLambertMaterial({ color: 0x0000ff }) : 
+                new THREE.MeshStandardMaterial({ map: rockTex });
+            
+            const rock = new THREE.Mesh(geo, mat);
+            rock.castShadow = true;
+
+            // Random spawn on a large circle far away
+            const angle = Math.random() * Math.PI * 2;
+            const radius = 20; 
+            rock.position.set(Math.cos(angle) * radius, 0.6, Math.sin(angle) * radius);
+            
+            // Store target direction to center
+            rock.userData.direction = new THREE.Vector3(0, 0.6, 0).sub(rock.position).normalize();
+
+            obstacles.push(rock);
+            scene.add(rock);
+        }
+
+        function toggleMode() {
+            isPrototypeMode = !isPrototypeMode;
+            const btn = document.getElementById('mode-toggle');
+
+            if (isPrototypeMode) {
+                btn.textContent = "Switch to Full Mode";
+                scene.background = new THREE.Color(0x87ceeb);
+                ground.material = new THREE.MeshLambertMaterial({ color: 0x228b22 });
+                player.material = new THREE.MeshLambertMaterial({ color: 0xff0000 });
+            } else {
+                btn.textContent = "Switch to Prototype Mode";
+                scene.background = skyTex; 
+                ground.material = new THREE.MeshStandardMaterial({ map: grassTex });
+                player.material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3 });
+            }
+            
+            // Re-apply materials to all active rocks
+            obstacles.forEach(obj => {
+                obj.material = isPrototypeMode ? 
+                    new THREE.MeshLambertMaterial({ color: 0x0000ff }) : 
+                    new THREE.MeshStandardMaterial({ map: rockTex });
+            });
+        }
+
+        function animate(time) {
+            animationFrameId = requestAnimationFrame(animate);
+
+            // Player move
+            if (moveForward) player.position.z -= playerSpeed;
+            if (moveBackward) player.position.z += playerSpeed;
+            if (moveLeft) player.position.x -= playerSpeed;
+            if (moveRight) player.position.x += playerSpeed;
+
+            const limit = 14.5;
+            player.position.x = THREE.MathUtils.clamp(player.position.x, -limit, limit);
+            player.position.z = THREE.MathUtils.clamp(player.position.z, -limit, limit);
+
+            // Spawning
+            if (time - lastObstacleSpawnTime > obstacleSpawnInterval) {
+                spawnObstacle();
+                lastObstacleSpawnTime = time;
+            }
+
+            // Obstacle movement
+            for (let i = obstacles.length - 1; i >= 0; i--) {
+                const obj = obstacles[i];
+                // Move along pre-calculated direction
+                obj.position.addScaledVector(obj.userData.direction, 0.08);
+                obj.rotation.x += 0.02;
+                obj.rotation.y += 0.02;
+
+                // Collision Check
+                if (player.position.distanceTo(obj.position) < 1.0) {
+                    cancelAnimationFrame(animationFrameId);
+                    alert("Game Over! Score higher next time.");
+                    location.reload(); // Simple way to restart
+                    return;
+                }
+
+                // Cleanup: Remove if it goes way off the other side
+                if (obj.position.length() > 25) {
+                    scene.remove(obj);
+                    obstacles.splice(i, 1);
+                }
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // --- Controls & Helpers ---
+        function onKeyDown(e) {
+            if (e.code === 'KeyW' || e.code === 'ArrowUp') moveForward = true;
+            if (e.code === 'KeyS' || e.code === 'ArrowDown') moveBackward = true;
+            if (e.code === 'KeyA' || e.code === 'ArrowLeft') moveLeft = true;
+            if (e.code === 'KeyD' || e.code === 'ArrowRight') moveRight = true;
+        }
+        function onKeyUp(e) {
+            if (e.code === 'KeyW' || e.code === 'ArrowUp') moveForward = false;
+            if (e.code === 'KeyS' || e.code === 'ArrowDown') moveBackward = false;
+            if (e.code === 'KeyA' || e.code === 'ArrowLeft') moveLeft = false;
+            if (e.code === 'KeyD' || e.code === 'ArrowRight') moveRight = false;
+        }
+        function setupMobileControls() {
+            const keys = {'up': 'Forward', 'down': 'Backward', 'left': 'Left', 'right': 'Right'};
+            Object.keys(keys).forEach(id => {
+                const el = document.getElementById(id);
+                el.onmousedown = el.ontouchstart = (e) => { e.preventDefault(); window['move'+keys[id]] = true; };
+                el.onmouseup = el.onmouseleave = el.ontouchend = (e) => { e.preventDefault(); window['move'+keys[id]] = false; };
+            });
+        }
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        init();
+    </script>
+</body>
+</html>
